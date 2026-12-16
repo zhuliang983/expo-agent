@@ -287,6 +287,7 @@ def main():
     ap.add_argument("--research", default="", help="调研底稿 md（不给=盲测模式）")
     ap.add_argument("--auto", action="store_true", help="自动调研（需 TAVILY_API_KEY/BOCHA_API_KEY/SERPER_API_KEY）")
     ap.add_argument("--gov", action="store_true", help="追加报政府版导出口")
+    ap.add_argument("--queries", type=int, default=0, help="自动调研只跑前 N 组检索（省额度）")
     ap.add_argument("--out", default="", help="输出目录，默认 out/<slug>")
     ap.add_argument("--force", action="store_true", help="忽略缓存，全部重跑")
     ap.add_argument("--check", action="store_true", help="只测模型连通")
@@ -311,7 +312,7 @@ def main():
     # 自动调研：先检索落稿，再进流水线
     if a.auto:
         import research as researchmod
-        a.research = str(researchmod.run(a.topic, a.city, a.year, outdir))
+        a.research = str(researchmod.run(a.topic, a.city, a.year, outdir, max_queries=a.queries))
 
     research = ""
     if a.research and Path(a.research).exists():
@@ -353,7 +354,12 @@ def main():
         gtxt = govmod.build(a.topic, a.city, a.year, a.budget, res)
         for w, r in FIX.items():
             gtxt = gtxt.replace(w, r)
+        gtxt = govmod.sanitize(gtxt)
         gov_stars = govmod.check(gtxt)
+        if gov_stars:
+            print("  · 报政府版有口径问题，自动定点改写一次")
+            gtxt = govmod.sanitize(govmod.repair(gtxt, gov_stars))
+            gov_stars = govmod.check(gtxt)
         _, gov_docx = assemble_gov(a.topic, a.city, a.year, gtxt, outdir)
         times["gov"] = round(time.time() - t0, 1)
         print(f"  ✓ 报政府版  {len(gtxt)}字  {times['gov']}s")

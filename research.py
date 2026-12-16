@@ -112,14 +112,26 @@ def build_queries(topic: str, city: str, year: str) -> list:
     ]
 
 
-def collect(topic: str, city: str, year: str, extract: bool = True) -> tuple:
+def _why(e: Exception) -> str:
+    code = getattr(e, "code", None)
+    if code in (432, 429):
+        return "检索额度用尽或被限流（HTTP %s）" % code
+    if code in (401, 403):
+        return "检索服务鉴权失败（HTTP %s），检查 API Key" % code
+    return f"{type(e).__name__}: {str(e)[:80]}"
+
+
+def collect(topic: str, city: str, year: str, extract: bool = True, max_queries: int = 0) -> tuple:
     qs = build_queries(topic, city, year)
-    hits, seen = [], set()
+    if max_queries:
+        qs = qs[:max_queries]
+    hits, seen, last_err = [], set(), None
     for q in qs:
         try:
             rs = search(q)
         except Exception as e:
-            print(f"  ! 检索失败「{q}」：{type(e).__name__}", file=sys.stderr)
+            last_err = e
+            print(f"  ! 检索失败「{q}」：{_why(e)}", file=sys.stderr)
             continue
         new = 0
         for x in rs:
@@ -196,13 +208,13 @@ def distill(topic: str, city: str, year: str, hits: list) -> str:
                            max_tokens=6000, temp=0.1)
 
 
-def run(topic: str, city: str, year: str, outdir: Path, extract: bool = True) -> Path:
+def run(topic: str, city: str, year: str, outdir: Path, extract: bool = True, max_queries: int = 0) -> Path:
     outdir = Path(outdir)
     outdir.mkdir(parents=True, exist_ok=True)
     print(f"→ 自动调研：{topic}（{city}，{year}），服务 {provider()}")
-    hits = collect(topic, city, year, extract)
+    hits = collect(topic, city, year, extract, max_queries=max_queries)
     if not hits:
-        sys.exit("检索无结果：换检索服务或手工写调研底稿，禁止让模型凭记忆补数据。")
+        sys.exit("检索无结果：换检索服务、换 Key，或手工写调研底稿——禁止让模型凭记忆补数据。")
     (outdir / "research_raw.md").write_text(raw_markdown(topic, hits), encoding="utf-8")
     md = distill(topic, city, year, hits)
     head = (f"# 调研底稿｜{topic}\n> 生成：{time.strftime('%Y-%m-%d %H:%M')}　"
@@ -220,11 +232,13 @@ def main():
     ap.add_argument("--year", default=str(time.localtime().tm_year + 1))
     ap.add_argument("--out", default=".")
     ap.add_argument("--no-extract", action="store_true", help="只取摘要，不抓正文（更快更省）")
+    ap.add_argument("--queries", type=int, default=0, help="只跑前 N 组检索（省额度，默认 10 组全跑）")
     ap.add_argument("--model", default="")
     ap.add_argument("--base-url", default="")
     a = ap.parse_args()
     llm_client.configure(a.model, a.base_url)
-    run(a.topic, a.city or "西安", a.year, Path(a.out), extract=not a.no_extract)
+    run(a.topic, a.city or "西安", a.year, Path(a.out), extract=not a.no_extract,
+        max_queries=a.queries)
 
 
 if __name__ == "__main__":
