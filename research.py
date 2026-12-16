@@ -112,6 +112,9 @@ def build_queries(topic: str, city: str, year: str) -> list:
     ]
 
 
+STATS = {"queries": 0, "failed": 0}
+
+
 def _why(e: Exception) -> str:
     code = getattr(e, "code", None)
     if code in (432, 429):
@@ -131,6 +134,7 @@ def collect(topic: str, city: str, year: str, extract: bool = True, max_queries:
             rs = search(q)
         except Exception as e:
             last_err = e
+            STATS["failed"] += 1
             print(f"  ! 检索失败「{q}」：{_why(e)}", file=sys.stderr)
             continue
         new = 0
@@ -150,7 +154,8 @@ def collect(topic: str, city: str, year: str, extract: bool = True, max_queries:
 
 def raw_markdown(topic: str, hits: list) -> str:
     day = time.strftime("%Y-%m-%d")
-    lines = [f"# 检索留痕｜{topic}", f"> 检索日期：{day}　检索服务：{provider()}　命中：{len(hits)} 条",
+    lines = [f"# 检索留痕｜{topic}",
+             f"> 检索日期：{day}　检索服务：{provider()}　检索 {STATS['queries']} 组（失败 {STATS['failed']} 组）　命中：{len(hits)} 条",
              "> 本文件为机器检索原文摘录，未做任何加工；research.md 中的每条数据都应能在此找到出处。\n"]
     for i, h in enumerate(hits, 1):
         lines += [f"## [{i}] {h['title']}", f"- URL：{h['url']}", f"- 检索词：{h['query']}",
@@ -221,7 +226,8 @@ def run(topic: str, city: str, year: str, outdir: Path, extract: bool = True, ma
             f"检索命中 {len(hits)} 条　原始留痕见 research_raw.md\n\n")
     p = outdir / "research.md"
     p.write_text(head + md, encoding="utf-8")
-    print(f"  ✓ {p.name}  {len(md)}字｜留痕 research_raw.md {len(hits)} 条")
+    print(f"  ✓ {p.name}  {len(md)}字｜留痕 research_raw.md {len(hits)} 条"
+          f"｜检索 {STATS['queries']} 组，失败 {STATS['failed']} 组")
     return p
 
 
