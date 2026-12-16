@@ -2,6 +2,8 @@
 
 **给一句话，出一套能上会、能送审、能招商的立项文件包。**
 
+> **English**: An open-source AI agent that turns one sentence ("a 2028 pet-industry expo in Chengdu, budget ¥6M") into a submission-ready project initiation package: 7 staged documents, a DOCX formatted to Chinese official-document standards, an itemised budget with break-even analysis, and a deterministic quality gate that blocks unsourced numbers and unproven "first-in-the-country" claims. Bring your own LLM (any OpenAI-compatible endpoint).
+
 面向缺少策划岗位的区县文旅/商务/体育部门、省市协会和中小展览公司：输入赛事/展会主题、城市、年度和预算量级，约 2 分钟产出 7 份分阶段文稿、一份公文排版的 docx 交付包和一份质检报告。
 
 > 不是"会写方案的聊天机器人"，而是**流水线 + 知识包 + 确定性闸门**：结构固定、口径统一、账要对得上、查不到的数字一律标"待核实"，不许编。
