@@ -1,0 +1,17 @@
+# 生成物
+out/
+*.docx
+*.pdf
+*.png
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.env
+
+# 编辑器
+.DS_Store
+.idea/
+.vscode/
