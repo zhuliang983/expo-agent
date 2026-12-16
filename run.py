@@ -1,20 +1,23 @@
 # -*- coding: utf-8 -*-
-"""会展立项策划Agent · 可执行流水线 v0.2
+"""会展立项策划 Agent · 可执行流水线 v0.3
 
 一句话用法：
-  python3 run.py "2027西安国际抗衰老与长寿医学产业博览会" --city 西安 --year 2027 --research research.md
+  python3 run.py "2027西安国际抗衰老与长寿医学产业博览会" --city 西安 --year 2027 \
+      --budget 600万 --research research.md
+  python3 run.py "2028成都国际宠物产业博览会" --city 成都 --auto --gov   # 自动调研 + 报政府版
 
 产出（out/<slug>/）：
   01_需求解析.md 02_四维评分.md 03_方案正文_一至六.md 04_方案正文_七至十一.md
   05_经费测算.md 06_招商启动包.md 07_一页纸概要.md
-  交付.md（合并稿）  交付.docx  质检.md  manifest.json
+  交付.md／交付.docx　质检.md　manifest.json
+  --gov 追加：报政府版.md／报政府版.docx
+  --auto 追加：research.md／research_raw.md
 
 设计：提示词+知识包+固定模板+确定性闸门=产品核心；平台只是外壳。
 支持断点续跑：已存在的分阶段文件默认跳过，--force 重跑。
 """
 import argparse
 import json
-import os
 import re
 import sys
 import time
@@ -24,10 +27,9 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from prompts import build_system  # noqa
 from quality import check_dir  # noqa
+from llm_client import chat as llm, USAGE, configure  # noqa
 import md2docx  # noqa
-
-BASE_URL = os.environ.get("EXPO_AGENT_BASE_URL", "https://api.openai.com/v1")
-MODEL = os.environ.get("EXPO_AGENT_MODEL", "gpt-4o-mini")
+import gov as govmod  # noqa
 
 STAGES = [
     ("01_需求解析.md", 5000),
@@ -38,59 +40,6 @@ STAGES = [
     ("06_招商启动包.md", 6000),
     ("07_一页纸概要.md", 2500),
 ]
-
-
-def _key() -> str:
-    k = os.environ.get("OPENAI_API_KEY") or os.environ.get("EXPO_AGENT_API_KEY")
-    if k:
-        return k
-    sys.exit("缺少 API Key：请设置环境变量 OPENAI_API_KEY（或 EXPO_AGENT_API_KEY）")
-
-
-USAGE = {"calls": 0, "tokens": 0}
-
-
-def llm(system: str, user: str, max_tokens: int = 6000, temp: float = 0.2) -> str:
-    from openai import OpenAI
-    cli = OpenAI(api_key=_key(), base_url=BASE_URL)
-    extra = {"reasoning_effort": "none"}  # 关思考链，否则思维 token 吃满 max_tokens 正文为空
-    for attempt in range(3):
-        try:
-            try:
-                r = cli.chat.completions.create(
-                    model=MODEL,
-                    messages=[{"role": "system", "content": system},
-                              {"role": "user", "content": user}],
-                    temperature=temp, max_tokens=max_tokens, **extra)
-            except Exception as e:
-                if extra and "reasoning_effort" in str(e):
-                    extra = {}
-                    r = cli.chat.completions.create(
-                        model=MODEL,
-                        messages=[{"role": "system", "content": system},
-                                  {"role": "user", "content": user}],
-                        temperature=temp, max_tokens=max_tokens)
-                else:
-                    raise
-            USAGE["calls"] += 1
-            if getattr(r, "usage", None):
-                USAGE["tokens"] += r.usage.total_tokens or 0
-            txt = (r.choices[0].message.content or "").strip()
-            fr = r.choices[0].finish_reason
-            if not txt:
-                raise RuntimeError(f"正文为空（finish={fr}，疑似思考链占满 tokens）")
-            if fr == "length" and max_tokens < 16000:
-                max_tokens = min(max_tokens * 2, 16000)
-                print(f"    [截断] 上调 max_tokens→{max_tokens} 重写", file=sys.stderr)
-                continue
-            if fr == "length":
-                raise RuntimeError("达 16000 token 上限仍截断，需拆分阶段")
-            return txt
-        except Exception as e:
-            if attempt == 2:
-                raise
-            time.sleep(4 * (attempt + 1))
-            print(f"    [重试 {attempt+1}] {type(e).__name__}: {str(e)[:80]}", file=sys.stderr)
 
 
 def _res(research: str, n: int = 9000) -> str:
@@ -241,6 +190,7 @@ def s07(t, city, year, s3, s4, s5):
 输出：
 ## 项目概要
 | 字段 | 内容 |
+|---|---|
 | 项目名称 | |
 | 拟办时间 | |
 | 地点 | |
@@ -285,21 +235,22 @@ def autofix(outdir: Path, res: dict) -> list:
     return changed
 
 
-def assemble(t, city, year, res: dict, outdir: Path):
-    def demote(md: str) -> str:
-        out = []
-        for ln in md.splitlines():
-            s = ln.strip()
-            if s.startswith("# "):
-                continue
-            if s.startswith("### "):
-                out.append("#### " + s[4:])
-            elif s.startswith("## "):
-                out.append("### " + s[3:])
-            else:
-                out.append(ln)
-        return "\n".join(out)
+def _demote(md: str) -> str:
+    out = []
+    for ln in md.splitlines():
+        s = ln.strip()
+        if s.startswith("# "):
+            continue
+        if s.startswith("### "):
+            out.append("#### " + s[4:])
+        elif s.startswith("## "):
+            out.append("### " + s[3:])
+        else:
+            out.append(ln)
+    return "\n".join(out)
 
+
+def assemble(t, city, year, res: dict, outdir: Path):
     parts = [f"# {t}｜立项策划交付包",
              f"> 生成：{time.strftime('%Y-%m-%d %H:%M')}　城市：{city}　年度：{year}",
              "> 数据纪律：无来源即标\"待核实\"，不入定稿；金额以场馆与供应商正式报价为准。"]
@@ -307,11 +258,23 @@ def assemble(t, city, year, res: dict, outdir: Path):
              ("04", "方案正文（七至十一章）"), ("05", "经费测算"), ("06", "招商启动包"),
              ("07", "一页纸项目概要")]
     for i, (k, name) in enumerate(order):
-        parts.append(f"\n## 第{'一二三四五六七'[i]}部分　{name}\n\n" + demote(res.get(k, "")))
+        parts.append(f"\n## 第{'一二三四五六七'[i]}部分　{name}\n\n" + _demote(res.get(k, "")))
     md = "\n".join(parts)
     (outdir / "交付.md").write_text(md, encoding="utf-8")
     docx = outdir / f"{t}_立项策划交付包_{time.strftime('%Y%m%d')}.docx"
     md2docx.convert(outdir / "交付.md", docx)
+    return md, docx
+
+
+def assemble_gov(t, city, year, govmd: str, outdir: Path):
+    md = "\n".join([f"# {t}｜立项申请",
+                    f"> 报送对象：拟请支持单位　城市：{city}　年度：{year}",
+                    "> 说明：本稿为报政府版，已剔除招商与商业口径；数据均标注来源，未取得的一律标\"待核实\"。",
+                    _demote(govmd)])
+    p = outdir / "报政府版.md"
+    p.write_text(md, encoding="utf-8")
+    docx = outdir / f"{t}_立项申请（报政府版）_{time.strftime('%Y%m%d')}.docx"
+    md2docx.convert(p, docx)
     return md, docx
 
 
@@ -322,6 +285,8 @@ def main():
     ap.add_argument("--year", default=str(time.localtime().tm_year + 1))
     ap.add_argument("--budget", default="", help="预算量级，如 500万")
     ap.add_argument("--research", default="", help="调研底稿 md（不给=盲测模式）")
+    ap.add_argument("--auto", action="store_true", help="自动调研（需 TAVILY_API_KEY/BOCHA_API_KEY/SERPER_API_KEY）")
+    ap.add_argument("--gov", action="store_true", help="追加报政府版导出口")
     ap.add_argument("--out", default="", help="输出目录，默认 out/<slug>")
     ap.add_argument("--force", action="store_true", help="忽略缓存，全部重跑")
     ap.add_argument("--check", action="store_true", help="只测模型连通")
@@ -330,9 +295,7 @@ def main():
     ap.add_argument("--demo", action="store_true", help="用 examples/research.example.md 跑一遍演示")
     a = ap.parse_args()
 
-    global MODEL, BASE_URL
-    MODEL = a.model or MODEL
-    BASE_URL = a.base_url or BASE_URL
+    configure(a.model, a.base_url)
     if a.demo and not a.research:
         a.research = str(HERE / "examples" / "research.example.md")
     if not a.city:
@@ -342,11 +305,17 @@ def main():
         print(llm("你是连通性测试助手。", "只回复四个字：连接正常", 300))
         return
 
+    outdir = Path(a.out) if a.out else HERE / "out" / slugify(f"{a.year}{a.city}{a.topic}")
+    outdir.mkdir(parents=True, exist_ok=True)
+
+    # 自动调研：先检索落稿，再进流水线
+    if a.auto:
+        import research as researchmod
+        a.research = str(researchmod.run(a.topic, a.city, a.year, outdir))
+
     research = ""
     if a.research and Path(a.research).exists():
         research = Path(a.research).read_text(encoding="utf-8")
-    outdir = Path(a.out) if a.out else HERE / "out" / slugify(f"{a.year}{a.city}{a.topic}")
-    outdir.mkdir(parents=True, exist_ok=True)
     print(f"→ {outdir}\n  调研：{'有 %d 字' % len(research) if research else '无（盲测模式，产出将大量标注待核实）'}")
 
     res, times = {}, {}
@@ -366,9 +335,6 @@ def main():
             print(f"  · {fn} 复用")
             continue
         t0 = time.time()
-        for need in ("01", "02", "03", "04", "05"):
-            if need in runner and need in res and key in ("02", "03", "04", "05", "06", "07"):
-                pass
         txt = runner[key]()
         res[key] = txt
         f.write_text(txt, encoding="utf-8")
@@ -381,31 +347,55 @@ def main():
     md, docx = assemble(a.topic, a.city, a.year, res, outdir)
     report = check_dir(outdir)
 
+    gov_docx, gov_stars = None, []
+    if a.gov:
+        t0 = time.time()
+        gtxt = govmod.build(a.topic, a.city, a.year, a.budget, res)
+        for w, r in FIX.items():
+            gtxt = gtxt.replace(w, r)
+        gov_stars = govmod.check(gtxt)
+        _, gov_docx = assemble_gov(a.topic, a.city, a.year, gtxt, outdir)
+        times["gov"] = round(time.time() - t0, 1)
+        print(f"  ✓ 报政府版  {len(gtxt)}字  {times['gov']}s")
+
     qa = [f"# 质检报告\n", f"- 总字数：{report['chars']}", f"- 待核实/待测算：{report['unverified']} 处",
-          f"- 结论：{'通过' if report['pass'] else '不通过，须返工'}\n"]
+          f"- 结论：{'通过' if report['pass'] and not gov_stars else '不通过，须返工'}\n"]
     for s in report["stars"]:
         qa.append(f"- ★ {s}")
     for s in report["suggests"]:
         qa.append(f"- ○ {s}")
+    if a.gov:
+        qa.append("\n## 报政府版专项\n")
+        qa += [f"- ★ {s}" for s in gov_stars] or ["- 通过"]
     (outdir / "质检.md").write_text("\n".join(qa), encoding="utf-8")
 
     manifest = {"topic": a.topic, "city": a.city, "year": a.year, "budget": a.budget,
-                "research_chars": len(research), "blind": not bool(research),
-                "time": time.strftime("%Y-%m-%d %H:%M:%S"), "model": MODEL,
+                "research_chars": len(research), "blind": not bool(research), "auto_research": bool(a.auto),
+                "time": time.strftime("%Y-%m-%d %H:%M:%S"), "model": __import__("llm_client").MODEL,
                 "stage_seconds": times, "llm_calls": USAGE["calls"], "tokens": USAGE["tokens"],
-                "chars": report["chars"], "quality_pass": report["pass"],
-                "stars": report["stars"], "suggests": report["suggests"],
-                "files": [fn for fn, _ in STAGES] + ["交付.md", docx.name, "质检.md"]}
+                "chars": report["chars"], "quality_pass": report["pass"] and not gov_stars,
+                "stars": report["stars"] + gov_stars, "suggests": report["suggests"],
+                "files": [fn for fn, _ in STAGES] + [md2docx_name(docx), "质检.md"]}
+    if gov_docx:
+        manifest["files"].append(md2docx_name(gov_docx))
+        manifest["gov"] = {"stars": gov_stars, "pass": not gov_stars}
     (outdir / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
 
     print(f"\n交付包：{docx}")
-    print(f"质检：{'通过' if report['pass'] else '不通过'}")
-    for s in report["stars"]:
+    if gov_docx:
+        print(f"报政府版：{gov_docx}")
+    ok = report["pass"] and not gov_stars
+    print(f"质检：{'通过' if ok else '不通过'}")
+    for s in report["stars"] + gov_stars:
         print("  ★", s)
     for s in report["suggests"]:
         print("  ○", s)
     print(f"字数 {report['chars']}｜待核实 {report['unverified']}｜调用 {USAGE['calls']} 次｜token {USAGE['tokens']}")
-    sys.exit(0 if report["pass"] else 2)
+    sys.exit(0 if ok else 2)
+
+
+def md2docx_name(p: Path) -> str:
+    return Path(p).name
 
 
 if __name__ == "__main__":
