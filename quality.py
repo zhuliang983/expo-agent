@@ -41,8 +41,13 @@ def _tables(md: str):
 
 
 def _pair(cell: str):
-    """把 '60—225' / '494—1,176' / '约-280至-340' 解析成 (低, 高)。"""
-    nums = [float(x.replace(",", "")) for x in re.findall(r"\d[\d,]*(?:\.\d+)?", cell)]
+    """把 '60—225' / '494—1,176' / '1,290-2,050（100%口径）' 解析成 (低, 高)。
+
+    先剥离括注与百分比，避免 '按100%去化上限' 这类说明被当成金额端点。
+    """
+    s = re.sub(r"[（(][^）)]*[）)]", "", cell)
+    s = re.sub(r"\d+(?:\.\d+)?\s*[%％]", "", s)
+    nums = [float(x.replace(",", "")) for x in re.findall(r"\d[\d,]*(?:\.\d+)?", s)]
     if not nums:
         return None
     return (nums[0], nums[-1]) if len(nums) > 1 else (nums[0], nums[0])
