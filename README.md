@@ -24,8 +24,8 @@
 ## 快速开始
 
 ```bash
-git clone https://github.com/<your-name>/expo-initiation-agent.git
-cd expo-initiation-agent
+git clone https://github.com/zhuliang983/expo-agent.git
+cd expo-agent
 pip install -r requirements.txt
 
 export OPENAI_API_KEY=sk-...
